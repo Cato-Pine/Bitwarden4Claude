@@ -1,0 +1,109 @@
+#!/bin/bash
+# bw-env - Pull .env files from Bitwarden
+# Install: cp bw-env ~/.local/bin/ && chmod +x ~/.local/bin/bw-env
+
+set -e
+
+BW="${BW:-bw}"
+
+check_session() {
+    if [[ -z "$BW_SESSION" ]]; then
+        echo "Bitwarden locked. Run:"
+        echo "  export BW_SESSION=\$(bw unlock --raw)"
+        exit 1
+    fi
+
+    status=$($BW status 2>/dev/null | grep -o '"status":"[^"]*"' | cut -d'"' -f4)
+    if [[ "$status" != "unlocked" ]]; then
+        echo "Bitwarden locked. Run:"
+        echo "  export BW_SESSION=\$(bw unlock --raw)"
+        exit 1
+    fi
+}
+
+list_items() {
+    echo "Available items:"
+    echo ""
+    $BW list items 2>/dev/null | grep -o '"name":"[^"]*"' | cut -d'"' -f4 | sort
+    echo ""
+    echo "Usage: bw-env get <name> | pull <name> [path]"
+}
+
+get_item() {
+    local name="$1"
+    local item
+
+    item=$($BW get item "$name" 2>/dev/null) || {
+        echo "Error: Item '$name' not found" >&2
+        exit 1
+    }
+
+    # Try notes first (secure notes), then password (login items)
+    notes=$(echo "$item" | grep -o '"notes":"[^"]*"' | cut -d'"' -f4 | sed 's/\\n/\n/g')
+
+    if [[ -n "$notes" && "$notes" != "null" ]]; then
+        echo "$notes"
+    else
+        password=$(echo "$item" | grep -o '"password":"[^"]*"' | cut -d'"' -f4)
+        if [[ -n "$password" ]]; then
+            echo "$password"
+        else
+            echo "Error: No content found in item" >&2
+            exit 1
+        fi
+    fi
+}
+
+pull_item() {
+    local name="$1"
+    local dest="${2:-.env}"
+
+    echo "Pulling '$name' to $dest..."
+    get_item "$name" > "$dest"
+    echo "Done."
+}
+
+get_secret() {
+    local name="$1"
+    $BW get password "$name" 2>/dev/null || {
+        echo "Error: Secret '$name' not found" >&2
+        exit 1
+    }
+}
+
+check_session
+
+case "${1:-}" in
+    list|ls)
+        list_items
+        ;;
+    get)
+        [[ -z "${2:-}" ]] && echo "Usage: bw-env get <name>" && exit 1
+        get_item "$2"
+        ;;
+    pull)
+        [[ -z "${2:-}" ]] && echo "Usage: bw-env pull <name> [path]" && exit 1
+        pull_item "$2" "${3:-}"
+        ;;
+    secret|password)
+        [[ -z "${2:-}" ]] && echo "Usage: bw-env secret <name>" && exit 1
+        get_secret "$2"
+        ;;
+    ""|help|-h|--help)
+        echo "bw-env - Pull secrets from Bitwarden"
+        echo ""
+        echo "Usage:"
+        echo "  bw-env list                  List all items"
+        echo "  bw-env get <name>            Print item content to stdout"
+        echo "  bw-env pull <name>           Write to .env in current dir"
+        echo "  bw-env pull <name> <path>    Write to specific path"
+        echo "  bw-env secret <name>         Get password field only"
+        echo ""
+        echo "Setup: export BW_SESSION=\$(bw unlock --raw)"
+        ;;
+    *)
+        echo "Unknown command: $1"
+        echo "Run 'bw-env help' for usage"
+        exit 1
+        ;;
+esac
